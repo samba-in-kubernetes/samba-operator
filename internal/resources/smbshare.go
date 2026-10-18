@@ -34,6 +34,7 @@ import (
 	sambaoperatorv1alpha1 "github.com/samba-in-kubernetes/samba-operator/api/v1alpha1"
 	"github.com/samba-in-kubernetes/samba-operator/internal/conf"
 	pln "github.com/samba-in-kubernetes/samba-operator/internal/planner"
+	"github.com/samba-in-kubernetes/samba-operator/internal/smbcc"
 )
 
 const shareFinalizer = "samba-operator.samba.org/shareFinalizer"
@@ -720,9 +721,15 @@ func (m *SmbShareManager) updateConfiguration(
 		}
 	}
 
+	agree, err := m.groupAgreesOnCommonConfig(ctx, cc, s, otherShares)
+	if err != nil {
+		return nil, false, err
+	}
+
 	// extract config from map
 	var changed bool
 	planner := pln.New(shareInstance, cc)
+	planner.KeepGlobals = !agree
 	changed, err = planner.Update()
 	if err != nil {
 		m.logger.Error(err, "unable to update samba container config")
@@ -752,6 +759,35 @@ func (m *SmbShareManager) updateConfiguration(
 		return nil, false, err
 	}
 	return planner, true, nil
+}
+
+// groupAgreesOnCommonConfig returns true if every other share exported by the
+// server group references the same common config as the given share.
+func (m *SmbShareManager) groupAgreesOnCommonConfig(
+	ctx context.Context,
+	cc *smbcc.SambaContainerConfig,
+	s *sambaoperatorv1alpha1.SmbShare,
+	otherShares []types.NamespacedName) (bool, error) {
+	// ---
+	for _, name := range otherShares {
+		other, err := m.getSmbShareByName(ctx, name)
+		if errors.IsNotFound(err) {
+			// the owner reference can outlive the share
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if other.Spec.CommonConfig == s.Spec.CommonConfig {
+			continue
+		}
+		// a rejected share is never exported, and a share being deleted
+		// is exported until it is pruned
+		if pln.New(pln.InstanceConfiguration{SmbShare: other}, cc).HasShare() {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func (m *SmbShareManager) pruneConfiguration(

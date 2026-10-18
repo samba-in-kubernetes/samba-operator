@@ -41,6 +41,11 @@ type Planner struct {
 	// for managing the behavior of samba containers. The planner treats
 	// it as read/write.
 	ConfigState *smbcc.SambaContainerConfig
+
+	// KeepGlobals stops Update from removing global options. Set KeepGlobals
+	// when another exported share in the server group references a different
+	// common config and may still need the options.
+	KeepGlobals bool
 }
 
 // New instance of a planner based on the configuration CRs as well
