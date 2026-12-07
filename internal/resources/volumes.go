@@ -17,6 +17,7 @@ package resources
 
 import (
 	"fmt"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 
@@ -29,6 +30,8 @@ const (
 	stateVolName      = "samba-state-dir"
 	osRunVolName      = "run"
 	joinJSONVolName   = "join-data"
+	ctdbSocketVolName = "ctdb-sockets"
+	ctdbLockVolName   = "ctdb-lock"
 )
 
 type volMountTag uint
@@ -381,9 +384,8 @@ func ctdbVolatileVolumeAndMount(_ *pln.Planner) volMount {
 
 func ctdbSocketsVolumeAndMount(_ *pln.Planner) volMount {
 	var vmnt volMount
-	name := "ctdb-sockets"
 	vmnt.volume = corev1.Volume{
-		Name: name,
+		Name: ctdbSocketVolName,
 		VolumeSource: corev1.VolumeSource{
 			EmptyDir: &corev1.EmptyDirVolumeSource{
 				Medium: corev1.StorageMediumMemory,
@@ -393,10 +395,60 @@ func ctdbSocketsVolumeAndMount(_ *pln.Planner) volMount {
 	// mount
 	vmnt.mount = corev1.VolumeMount{
 		MountPath: "/var/run/ctdb",
-		Name:      name,
+		Name:      ctdbSocketVolName,
 	}
 	vmnt.tag = tagCTDBMeta
 	return vmnt
+}
+
+// ensureCTDBRuntimeMounts also applies to existing StatefulSet pod templates.
+func ensureCTDBRuntimeMounts(spec *corev1.PodSpec) bool {
+	var daemon *corev1.Container
+	changed := false
+	// Share the socket volume at both paths for pre-4.25 and newer images.
+	for i := range spec.Containers {
+		container := &spec.Containers[i]
+		if !slices.ContainsFunc(container.VolumeMounts, func(m corev1.VolumeMount) bool {
+			return m.Name == ctdbSocketVolName
+		}) {
+			continue
+		}
+		if addMountIfMissing(container, ctdbSocketVolName, "/run/samba/ctdb") {
+			changed = true
+		}
+		if container.Name == "ctdb" {
+			daemon = container
+		}
+	}
+
+	// Only the daemon needs the TCP listener lock directory.
+	if daemon == nil || !addMountIfMissing(daemon, ctdbLockVolName, "/var/lib/samba/lock/ctdb") {
+		return changed
+	}
+	if !slices.ContainsFunc(spec.Volumes, func(v corev1.Volume) bool {
+		return v.Name == ctdbLockVolName
+	}) {
+		spec.Volumes = append(spec.Volumes, corev1.Volume{
+			Name: ctdbLockVolName,
+			VolumeSource: corev1.VolumeSource{
+				EmptyDir: &corev1.EmptyDirVolumeSource{},
+			},
+		})
+	}
+	return true
+}
+
+func addMountIfMissing(container *corev1.Container, name, path string) bool {
+	if slices.ContainsFunc(container.VolumeMounts, func(m corev1.VolumeMount) bool {
+		return m.MountPath == path
+	}) {
+		return false
+	}
+	container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
+		Name:      name,
+		MountPath: path,
+	})
+	return true
 }
 
 func ctdbSharedStateVolumeAndMount(

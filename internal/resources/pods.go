@@ -40,11 +40,14 @@ func buildPodSpec(
 func buildClusteredPodSpec(
 	planner *pln.Planner,
 	dataPVCName, statePVCName string) corev1.PodSpec {
-	// ---
+	var spec corev1.PodSpec
 	if planner.SecurityMode() == pln.ADMode {
-		return buildClusteredADPodSpec(planner, dataPVCName, statePVCName)
+		spec = buildClusteredADPodSpec(planner, dataPVCName, statePVCName)
+	} else {
+		spec = buildClusteredUserPodSpec(planner, dataPVCName, statePVCName)
 	}
-	return buildClusteredUserPodSpec(planner, dataPVCName, statePVCName)
+	ensureCTDBRuntimeMounts(&spec)
+	return spec
 }
 
 func buildADPodSpec(

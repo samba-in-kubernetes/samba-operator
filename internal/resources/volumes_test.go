@@ -7,6 +7,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	corev1 "k8s.io/api/core/v1"
+
+	api "github.com/samba-in-kubernetes/samba-operator/api/v1alpha1"
+	"github.com/samba-in-kubernetes/samba-operator/internal/conf"
+	pln "github.com/samba-in-kubernetes/samba-operator/internal/planner"
 )
 
 func genVolMount(name, path string, tag volMountTag) volMount {
@@ -87,4 +91,57 @@ func TestVolKeeper(t *testing.T) {
 		assert.Len(t, vk1.exclude(tagMeta).all(), 1)
 		assert.Len(t, vk1.exclude(tagCTDBMeta).all(), 2)
 	})
+}
+
+func TestClusteredPodCTDBRuntimeMounts(t *testing.T) {
+	for _, mode := range []pln.SecurityMode{pln.UserMode, pln.ADMode} {
+		t.Run(string(mode), func(t *testing.T) {
+			cfg := conf.DefaultOperatorConfig
+			cfg.MetricsExporterMode = "enabled"
+			planner := pln.New(pln.InstanceConfiguration{
+				GlobalConfig: &cfg,
+				SmbShare:     &api.SmbShare{},
+				SecurityConfig: &api.SmbSecurityConfig{Spec: api.SmbSecurityConfigSpec{
+					Mode: string(mode),
+					DNS:  &api.SmbSecurityDNSSpec{Register: "cluster-ip"},
+				}},
+			}, nil)
+			spec := buildClusteredPodSpec(planner, "data", "state")
+			wantClients := []string{
+				"ctdb", "ctdb-manage-nodes", "samba", "watch-update-config", "samba-metrics",
+			}
+			if mode == pln.ADMode {
+				wantClients = append(wantClients, "wb", "dns-register")
+			}
+			var clients []string
+			for _, container := range spec.Containers {
+				var socketPaths, lockPaths []string
+				for _, mount := range container.VolumeMounts {
+					switch mount.Name {
+					case ctdbSocketVolName:
+						socketPaths = append(socketPaths, mount.MountPath)
+					case ctdbLockVolName:
+						lockPaths = append(lockPaths, mount.MountPath)
+					}
+				}
+				if len(socketPaths) != 0 {
+					clients = append(clients, container.Name)
+					assert.ElementsMatch(t,
+						[]string{"/var/run/ctdb", "/run/samba/ctdb"}, socketPaths, container.Name)
+				}
+				if container.Name == "ctdb" {
+					assert.Equal(t, []string{"/var/lib/samba/lock/ctdb"}, lockPaths)
+				} else {
+					assert.Empty(t, lockPaths, container.Name)
+				}
+			}
+			assert.ElementsMatch(t, wantClients, clients)
+			assert.Contains(t, spec.Volumes, corev1.Volume{
+				Name: ctdbLockVolName,
+				VolumeSource: corev1.VolumeSource{
+					EmptyDir: &corev1.EmptyDirVolumeSource{},
+				},
+			})
+		})
+	}
 }
