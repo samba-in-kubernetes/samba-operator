@@ -15,7 +15,7 @@ queue_rules:
       - check-success=centos-ci/sink-clustered/mini-k8s-latest
       - check-success=dpulls
     merge_method: rebase
-    update_method: rebase
+    update_method: merge
     # A real GitHub user account is required to rebase/merge PRs opened by
     # GitHub Apps (e.g. dependabot). GitHub restrictions prevent Mergify's own
     # app from pushing the rebased commits on App-authored PRs.
