@@ -46,6 +46,7 @@ func buildClusteredPodSpec(
 	} else {
 		spec = buildClusteredUserPodSpec(planner, dataPVCName, statePVCName)
 	}
+	ensureCTDBRuntimeMounts(&spec)
 	return spec
 }
 
