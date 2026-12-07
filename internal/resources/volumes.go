@@ -29,6 +29,12 @@ const (
 	stateVolName      = "samba-state-dir"
 	osRunVolName      = "run"
 	joinJSONVolName   = "join-data"
+	ctdbSocketVolName = "ctdb-sockets"
+	ctdbLockVolName   = "ctdb-lock"
+
+	ctdbLegacySocketDir = "/var/run/ctdb"
+	ctdbSocketDir       = "/run/samba/ctdb"
+	ctdbLockDir         = "/var/lib/samba/lock/ctdb"
 )
 
 type volMountTag uint
@@ -381,9 +387,8 @@ func ctdbVolatileVolumeAndMount(_ *pln.Planner) volMount {
 
 func ctdbSocketsVolumeAndMount(_ *pln.Planner) volMount {
 	var vmnt volMount
-	name := "ctdb-sockets"
 	vmnt.volume = corev1.Volume{
-		Name: name,
+		Name: ctdbSocketVolName,
 		VolumeSource: corev1.VolumeSource{
 			EmptyDir: &corev1.EmptyDirVolumeSource{
 				Medium: corev1.StorageMediumMemory,
@@ -392,11 +397,82 @@ func ctdbSocketsVolumeAndMount(_ *pln.Planner) volMount {
 	}
 	// mount
 	vmnt.mount = corev1.VolumeMount{
-		MountPath: "/var/run/ctdb",
-		Name:      name,
+		MountPath: ctdbLegacySocketDir,
+		Name:      ctdbSocketVolName,
 	}
 	vmnt.tag = tagCTDBMeta
 	return vmnt
+}
+
+// ensureCTDBRuntimeMounts also applies to existing StatefulSet pod templates.
+func ensureCTDBRuntimeMounts(spec *corev1.PodSpec) bool {
+	var daemon *corev1.Container
+	changed := false
+	// Share the socket volume at both paths for pre-4.25 and newer images.
+	for i := range spec.Containers {
+		container := &spec.Containers[i]
+		if !hasVolumeMountName(container, ctdbSocketVolName) {
+			continue
+		}
+		if addMountIfMissing(container, ctdbSocketVolName, ctdbSocketDir) {
+			changed = true
+		}
+		if container.Name == "ctdb" {
+			daemon = container
+		}
+	}
+
+	// Only the daemon needs the TCP listener lock directory.
+	if daemon == nil || !addMountIfMissing(daemon, ctdbLockVolName, ctdbLockDir) {
+		return changed
+	}
+	if !hasVolumeName(spec.Volumes, ctdbLockVolName) {
+		spec.Volumes = append(spec.Volumes, corev1.Volume{
+			Name: ctdbLockVolName,
+			VolumeSource: corev1.VolumeSource{
+				EmptyDir: &corev1.EmptyDirVolumeSource{},
+			},
+		})
+	}
+	return true
+}
+
+func hasVolumeMountName(container *corev1.Container, volumeName string) bool {
+	for _, mount := range container.VolumeMounts {
+		if mount.Name == volumeName {
+			return true
+		}
+	}
+	return false
+}
+
+func hasVolumeName(volumes []corev1.Volume, volumeName string) bool {
+	for i := range volumes {
+		if volumes[i].Name == volumeName {
+			return true
+		}
+	}
+	return false
+}
+
+func hasMountPath(container *corev1.Container, mountPath string) bool {
+	for _, mount := range container.VolumeMounts {
+		if mount.MountPath == mountPath {
+			return true
+		}
+	}
+	return false
+}
+
+func addMountIfMissing(container *corev1.Container, name, path string) bool {
+	if hasMountPath(container, path) {
+		return false
+	}
+	container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
+		Name:      name,
+		MountPath: path,
+	})
+	return true
 }
 
 func ctdbSharedStateVolumeAndMount(
